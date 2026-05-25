@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>黑胶唱片机转速监测 · 3D 看板</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #0a0a0f; font-family: -apple-system, "SF Pro Display", "Helvetica Neue", sans-serif; }
+    #app { position: relative; width: 100%; height: 100%; }
+    #canvas-container { width: 100%; height: 100%; }
+
+    #hud {
+      position: absolute; top: 24px; left: 24px; z-index: 10;
+      background: rgba(15, 17, 26, 0.82);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 16px;
+      padding: 22px 26px;
+      color: #e8e8ee;
+      min-width: 310px;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+    }
+    #hud h1 {
+      font-size: 13px; font-weight: 500; letter-spacing: 0.12em;
+      color: #7a7a8e; text-transform: uppercase; margin-bottom: 16px;
+    }
+    .gauge-row { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+    .gauge-label { font-size: 11px; color: #666680; letter-spacing: 0.08em; min-width: 70px; }
+    .gauge-value { font-size: 28px; font-weight: 300; font-variant-numeric: tabular-nums; color: #fff; }
+    .gauge-unit { font-size: 12px; color: #55556a; margin-left: 2px; }
+    .gauge-standard { font-size: 11px; color: #3a3a4e; }
+
+    #status {
+      display: flex; align-items: center; gap: 8px;
+      font-size: 11px; color: #8888a0; margin-top: 16px;
+      padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.06);
+    }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #555; transition: background 0.3s; }
+    .status-dot.connected { background: #3ddc97; box-shadow: 0 0 8px #3ddc97; }
+    .status-dot.disconnected { background: #e05555; }
+
+    #deviation-bar {
+      margin-top: 10px; height: 4px; background: rgba(255,255,255,0.06);
+      border-radius: 2px; overflow: hidden; position: relative;
+    }
+    #deviation-fill {
+      position: absolute; height: 100%; background: linear-gradient(90deg, #3ddc97, #f5c542, #e05555);
+      width: 0; left: 50%; transform: translateX(-50%);
+      border-radius: 2px; transition: width 0.15s, background 0.15s;
+    }
+    #deviation-center {
+      position: absolute; top: 0; left: 50%; width: 1px; height: 100%;
+      background: rgba(255,255,255,0.2);
+    }
+    .deviation-label { font-size: 11px; color: #666680; margin-top: 6px; text-align: center; }
+
+    #waveform-panel {
+      position: absolute; bottom: 24px; left: 24px; z-index: 10;
+      background: rgba(15, 17, 26, 0.82);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 16px;
+      padding: 18px 22px;
+      color: #e8e8ee;
+      width: 440px;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+    }
+    #waveform-panel h2 {
+      font-size: 12px; font-weight: 500; letter-spacing: 0.12em;
+      color: #7a7a8e; text-transform: uppercase; margin-bottom: 12px;
+    }
+    #waveform-canvas {
+      display: block; width: 100%; height: 110px;
+      border-radius: 8px; background: rgba(0,0,0,0.3);
+    }
+    .waveform-legend {
+      display: flex; justify-content: space-between; margin-top: 8px;
+      font-size: 10px; color: #666680; letter-spacing: 0.06em;
+    }
+    .waveform-legend span { display: flex; align-items: center; gap: 5px; }
+    .legend-dot { width: 8px; height: 8px; border-radius: 50%; }
+    .dot-std { background: #555570; }
+    .dot-fast { background: #e05555; }
+    .dot-slow { background: #3ddc97; }
+
+    #info {
+      position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
+      font-size: 11px; color: #44445a; letter-spacing: 0.06em;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="canvas-container"></div>
+    <div id="hud">
+      <h1>Turntable RPM Monitor</h1>
+      <div class="gauge-row">
+        <span class="gauge-label">CURRENT</span>
+        <span class="gauge-value" id="rpm-value">--</span>
+        <span class="gauge-unit">RPM</span>
+      </div>
+      <div class="gauge-row">
+        <span class="gauge-label">STANDARD</span>
+        <span class="gauge-standard">33.300 RPM</span>
+      </div>
+      <div class="gauge-row">
+        <span class="gauge-label">DEVIATION</span>
+        <span class="gauge-value" id="dev-value" style="font-size: 18px;">--</span>
+        <span class="gauge-unit">RPM</span>
+      </div>
+      <div id="deviation-bar">
+        <div id="deviation-fill"></div>
+        <div id="deviation-center"></div>
+      </div>
+      <div class="deviation-label" id="dev-text">±0.000 RPM</div>
+      <div id="status">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="status-text">Connecting...</span>
+      </div>
+    </div>
+    <div id="info">黑胶唱片机 3D 看板 · 实时转速同步</div>
+    <div id="waveform-panel">
+      <h2>转速抖动波形 · Jitter Waveform</h2>
+      <canvas id="waveform-canvas"></canvas>
+      <div class="waveform-legend">
+        <span><i class="legend-dot dot-slow"></i>偏慢 &lt; 33.3</span>
+        <span><i class="legend-dot dot-std"></i>基准 33.300</span>
+        <span><i class="legend-dot dot-fast"></i>偏快 &gt; 33.3</span>
+      </div>
+    </div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.161.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.161.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const WS_URL = 'ws://localhost:8080/ws/client';
+
+    let currentRPM = 33.3;
+    let isConnected = false;
+    let lastDataTime = 0;
+
+    const rpmHistory = [];
+    const MAX_HISTORY = 120;
+
+    const waveCanvas = document.getElementById('waveform-canvas');
+    const waveCtx = waveCanvas.getContext('2d');
+    function resizeWaveCanvas() {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = waveCanvas.getBoundingClientRect();
+      waveCanvas.width = rect.width * dpr;
+      waveCanvas.height = rect.height * dpr;
+      waveCtx.scale(dpr, dpr);
+    }
+    resizeWaveCanvas();
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0a0a0f);
+    scene.fog = new THREE.Fog(0x0a0a0f, 8, 20);
+
+    const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(3.5, 3.2, 4.2);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.minDistance = 3;
+    controls.maxDistance = 10;
+    controls.maxPolarAngle = Math.PI / 2.1;
+    controls.target.set(0, 0.5, 0);
+
+    const ambient = new THREE.AmbientLight(0x404060, 0.6);
+    scene.add(ambient);
+
+    const keyLight = new THREE.DirectionalLight(0xffeecc, 1.2);
+    keyLight.position.set(4, 6, 3);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.width = 2048;
+    keyLight.shadow.mapSize.height = 2048;
+    keyLight.shadow.camera.near = 0.5;
+    keyLight.shadow.camera.far = 20;
+    keyLight.shadow.camera.left = -4;
+    keyLight.shadow.camera.right = 4;
+    keyLight.shadow.camera.top = 4;
+    keyLight.shadow.camera.bottom = -4;
+    keyLight.shadow.bias = -0.0005;
+    scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0x8888ff, 0.35);
+    fillLight.position.set(-3, 2, -2);
+    scene.add(fillLight);
+
+    const rimLight = new THREE.PointLight(0xffaa55, 0.6, 10);
+    rimLight.position.set(-2, 3, 3);
+    scene.add(rimLight);
+
+    const turntable = new THREE.Group();
+    scene.add(turntable);
+
+    const baseGeometry = new THREE.BoxGeometry(4.2, 0.35, 3.2);
+    const baseMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0x1a1a22,
+      roughness: 0.4,
+      metalness: 0.6,
+      clearcoat: 0.8,
+      clearcoatRoughness: 0.2,
+    });
+    const base = new THREE.Mesh(baseGeometry, baseMaterial);
+    base.position.y = 0.175;
+    base.receiveShadow = true;
+    turntable.add(base);
+
+    const plinthGeometry = new THREE.BoxGeometry(3.9, 0.12, 2.9);
+    const plinthMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0x2a2a35,
+      roughness: 0.3,
+      metalness: 0.7,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.15,
+    });
+    const plinth = new THREE.Mesh(plinthGeometry, plinthMaterial);
+    plinth.position.y = 0.38;
+    plinth.receiveShadow = true;
+    turntable.add(plinth);
+
+    const matGeometry = new THREE.CylinderGeometry(1.35, 1.35, 0.06, 128);
+    const matMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0x151518,
+      roughness: 0.85,
+      metalness: 0.1,
+    });
+    const mat = new THREE.Mesh(matGeometry, matMaterial);
+    mat.position.y = 0.47;
+    mat.receiveShadow = true;
+    turntable.add(mat);
+
+    const platterGroup = new THREE.Group();
+    platterGroup.position.y = 0.53;
+    turntable.add(platterGroup);
+
+    const discGeometry = new THREE.CylinderGeometry(1.28, 1.28, 0.08, 128);
+    const discMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0x0a0a0c,
+      roughness: 0.55,
+      metalness: 0.4,
+    });
+    const disc = new THREE.Mesh(discGeometry, discMaterial);
+    disc.castShadow = true;
+    disc.receiveShadow = true;
+    platterGroup.add(disc);
+
+    const labelGeometry = new THREE.CylinderGeometry(0.38, 0.38, 0.082, 64);
+    const labelMaterial = new THREE.MeshStandardMaterial({
+      color: 0xe8d5b0,
+      roughness: 0.6,
+      metalness: 0.2,
+    });
+    const label = new THREE.Mesh(labelGeometry, labelMaterial);
+    platterGroup.add(label);
+
+    const spindleGeometry = new THREE.CylinderGeometry(0.025, 0.025, 0.18, 16);
+    const spindleMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0xc0c0c8,
+      roughness: 0.2,
+      metalness: 0.95,
+    });
+    const spindle = new THREE.Mesh(spindleGeometry, spindleMaterial);
+    spindle.position.y = 0.12;
+    platterGroup.add(spindle);
+
+    const armBaseGeom = new THREE.CylinderGeometry(0.15, 0.18, 0.2, 32);
+    const armBaseMat = new THREE.MeshPhysicalMaterial({
+      color: 0x2a2a35,
+      roughness: 0.3,
+      metalness: 0.8,
+      clearcoat: 0.8,
+    });
+    const armBase = new THREE.Mesh(armBaseGeom, armBaseMat);
+    armBase.position.set(-1.3, 0.58, -0.8);
+    armBase.castShadow = true;
+    turntable.add(armBase);
+
+    const armPivotGeom = new THREE.CylinderGeometry(0.06, 0.06, 0.1, 16);
+    const armPivotMat = new THREE.MeshPhysicalMaterial({
+      color: 0xa0a0a8,
+      roughness: 0.15,
+      metalness: 0.95,
+    });
+    const armPivot = new THREE.Mesh(armPivotGeom, armPivotMat);
+    armPivot.position.set(-1.3, 0.73, -0.8);
+    turntable.add(armPivot);
+
+    const armGroup = new THREE.Group();
+    armGroup.position.set(-1.3, 0.78, -0.8);
+    turntable.add(armGroup);
+
+    const armGeom = new THREE.BoxGeometry(2.2, 0.04, 0.04);
+    const armMat = new THREE.MeshPhysicalMaterial({
+      color: 0x1a1a22,
+      roughness: 0.35,
+      metalness: 0.75,
+      clearcoat: 0.6,
+    });
+    const arm = new THREE.Mesh(armGeom, armMat);
+    arm.position.x = 1.05;
+    arm.castShadow = true;
+    armGroup.add(arm);
+
+    const headGeom = new THREE.BoxGeometry(0.22, 0.06, 0.12);
+    const headMat = new THREE.MeshPhysicalMaterial({
+      color: 0xc04040,
+      roughness: 0.3,
+      metalness: 0.5,
+    });
+    const head = new THREE.Mesh(headGeom, headMat);
+    head.position.set(2.15, -0.02, 0);
+    head.castShadow = true;
+    armGroup.add(head);
+
+    armGroup.rotation.y = Math.PI * 0.28;
+
+    const counterGeom = new THREE.CylinderGeometry(0.08, 0.08, 0.3, 16);
+    const counterMat = new THREE.MeshPhysicalMaterial({
+      color: 0x2a2a35,
+      roughness: 0.3,
+      metalness: 0.8,
+    });
+    const counter = new THREE.Mesh(counterGeom, counterMat);
+    counter.rotation.z = Math.PI / 2;
+    counter.position.x = -0.15;
+    counter.castShadow = true;
+    armGroup.add(counter);
+
+    const buttonGeom = new THREE.CylinderGeometry(0.05, 0.05, 0.03, 24);
+    const buttonMat = new THREE.MeshPhysicalMaterial({
+      color: 0x3ddc97,
+      roughness: 0.2,
+      metalness: 0.8,
+      emissive: 0x1a6a40,
+      emissiveIntensity: 0.4,
+    });
+    const button = new THREE.Mesh(buttonGeom, buttonMat);
+    button.position.set(1.4, 0.46, 1.0);
+    turntable.add(button);
+
+    const floorGeom = new THREE.CircleGeometry(6, 64);
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: 0x08080c,
+      roughness: 0.95,
+      metalness: 0.05,
+    });
+    const floor = new THREE.Mesh(floorGeom, floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = 0;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    function parseEventData(data) {
+      if (typeof data === 'string') return data;
+      if (data instanceof Blob) return data.text();
+      if (data instanceof ArrayBuffer) return new TextDecoder().decode(data);
+      return '';
+    }
+
+    async function handleMessage(data) {
+      const text = await parseEventData(data);
+      if (!text) return;
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed.type !== 'rpm') return;
+        if (typeof parsed.rpm !== 'number' || isNaN(parsed.rpm)) {
+          console.warn('[v3d] invalid rpm value:', parsed.rpm);
+          return;
+        }
+        if (typeof parsed.deviation !== 'number') {
+          parsed.deviation = parsed.rpm - 33.3;
+        }
+        currentRPM = parsed.rpm;
+        lastDataTime = Date.now();
+        rpmHistory.push(parsed.rpm);
+        if (rpmHistory.length > MAX_HISTORY) rpmHistory.shift();
+        updateHUD(parsed);
+      } catch (e) {
+        console.error('[v3d] Parse error:', e, 'raw:', text);
+      }
+    }
+
+    function connectWebSocket() {
+      const ws = new WebSocket(WS_URL);
+
+      ws.onopen = () => {
+        isConnected = true;
+        updateStatus(true);
+        console.log('[v3d] WebSocket connected');
+      };
+
+      ws.onmessage = (event) => {
+        handleMessage(event.data);
+      };
+
+      ws.onclose = () => {
+        isConnected = false;
+        updateStatus(false);
+        console.log('[v3d] WebSocket closed, reconnecting in 2s...');
+        setTimeout(connectWebSocket, 2000);
+      };
+
+      ws.onerror = (err) => {
+        console.error('[v3d] WebSocket error:', err);
+      };
+    }
+
+    function updateStatus(connected) {
+      const dot = document.getElementById('status-dot');
+      const text = document.getElementById('status-text');
+      dot.className = 'status-dot ' + (connected ? 'connected' : 'disconnected');
+      text.textContent = connected ? 'LIVE · 接收实时数据' : 'DISCONNECTED';
+    }
+
+    function updateHUD(data) {
+      document.getElementById('rpm-value').textContent = data.rpm.toFixed(3);
+      document.getElementById('dev-value').textContent = (data.deviation >= 0 ? '+' : '') + data.deviation.toFixed(3);
+
+      const maxDev = 0.3;
+      const normDev = Math.min(Math.abs(data.deviation) / maxDev, 1);
+      const fill = document.getElementById('deviation-fill');
+      fill.style.width = (normDev * 100) + '%';
+
+      const devText = document.getElementById('dev-text');
+      devText.textContent = (data.deviation >= 0 ? '+' : '') + data.deviation.toFixed(3) + ' RPM';
+
+      if (Math.abs(data.deviation) < 0.05) {
+        fill.style.background = 'linear-gradient(90deg, #3ddc97, #3ddc97)';
+      } else if (Math.abs(data.deviation) < 0.15) {
+        fill.style.background = 'linear-gradient(90deg, #f5c542, #f5c542)';
+      } else {
+        fill.style.background = 'linear-gradient(90deg, #e05555, #e05555)';
+      }
+    }
+
+    function drawWaveform() {
+      const rect = waveCanvas.getBoundingClientRect();
+      const w = rect.width;
+      const h = rect.height;
+      waveCtx.clearRect(0, 0, w, h);
+
+      waveCtx.fillStyle = 'rgba(0,0,0,0.25)';
+      waveCtx.fillRect(0, 0, w, h);
+
+      const STANDARD = 33.3;
+      const RANGE = 0.3;
+      const minRPM = STANDARD - RANGE;
+      const maxRPM = STANDARD + RANGE;
+
+      const stdY = h * (1 - (STANDARD - minRPM) / (maxRPM - minRPM));
+
+      waveCtx.strokeStyle = 'rgba(100,100,120,0.5)';
+      waveCtx.lineWidth = 1;
+      waveCtx.setLineDash([4, 4]);
+      waveCtx.beginPath();
+      waveCtx.moveTo(0, stdY);
+      waveCtx.lineTo(w, stdY);
+      waveCtx.stroke();
+      waveCtx.setLineDash([]);
+
+      waveCtx.font = '10px -apple-system, sans-serif';
+      waveCtx.fillStyle = 'rgba(120,120,140,0.8)';
+      waveCtx.fillText('33.300', 6, stdY - 4);
+
+      waveCtx.strokeStyle = 'rgba(80,80,100,0.15)';
+      waveCtx.lineWidth = 1;
+      for (let i = 1; i < 4; i++) {
+        const y = (h / 4) * i;
+        waveCtx.beginPath();
+        waveCtx.moveTo(0, y);
+        waveCtx.lineTo(w, y);
+        waveCtx.stroke();
+      }
+
+      if (rpmHistory.length < 2) return;
+
+      const stepX = w / (MAX_HISTORY - 1);
+
+      waveCtx.beginPath();
+      for (let i = 0; i < rpmHistory.length; i++) {
+        const rpm = rpmHistory[i];
+        const x = (MAX_HISTORY - rpmHistory.length + i) * stepX;
+        const norm = (rpm - minRPM) / (maxRPM - minRPM);
+        const y = h * (1 - Math.max(0, Math.min(1, norm)));
+        if (i === 0) waveCtx.moveTo(x, y);
+        else waveCtx.lineTo(x, y);
+      }
+      waveCtx.strokeStyle = 'rgba(100,160,255,0.3)';
+      waveCtx.lineWidth = 6;
+      waveCtx.lineCap = 'round';
+      waveCtx.lineJoin = 'round';
+      waveCtx.stroke();
+
+      for (let i = 1; i < rpmHistory.length; i++) {
+        const rpm0 = rpmHistory[i - 1];
+        const rpm1 = rpmHistory[i];
+        const x0 = (MAX_HISTORY - rpmHistory.length + i - 1) * stepX;
+        const x1 = (MAX_HISTORY - rpmHistory.length + i) * stepX;
+        const n0 = (rpm0 - minRPM) / (maxRPM - minRPM);
+        const n1 = (rpm1 - minRPM) / (maxRPM - minRPM);
+        const y0 = h * (1 - Math.max(0, Math.min(1, n0)));
+        const y1 = h * (1 - Math.max(0, Math.min(1, n1)));
+
+        const dev0 = rpm0 - STANDARD;
+        const dev1 = rpm1 - STANDARD;
+        const crossing = (dev0 * dev1 < 0);
+
+        let color;
+        if (crossing) {
+          color = 'rgba(200,200,210,0.9)';
+        } else if (rpm1 > STANDARD) {
+          const intensity = Math.min(Math.abs(rpm1 - STANDARD) / RANGE, 1);
+          color = `rgba(${224}, ${85 + (1 - intensity) * 100}, ${85 + (1 - intensity) * 100}, 0.95)`;
+        } else {
+          const intensity = Math.min(Math.abs(rpm1 - STANDARD) / RANGE, 1);
+          color = `rgba(${61 + (1 - intensity) * 100}, ${220}, ${151 - (1 - intensity) * 50}, 0.95)`;
+        }
+
+        waveCtx.beginPath();
+        waveCtx.moveTo(x0, y0);
+        waveCtx.lineTo(x1, y1);
+        waveCtx.strokeStyle = color;
+        waveCtx.lineWidth = 2;
+        waveCtx.lineCap = 'round';
+        waveCtx.lineJoin = 'round';
+        waveCtx.stroke();
+      }
+
+      if (rpmHistory.length > 0) {
+        const lastRPM = rpmHistory[rpmHistory.length - 1];
+        const lastX = (MAX_HISTORY - 1) * stepX;
+        const lastNorm = (lastRPM - minRPM) / (maxRPM - minRPM);
+        const lastY = h * (1 - Math.max(0, Math.min(1, lastNorm)));
+
+        waveCtx.beginPath();
+        waveCtx.arc(lastX, lastY, 4, 0, Math.PI * 2);
+        if (lastRPM >= STANDARD) {
+          waveCtx.fillStyle = '#e05555';
+        } else {
+          waveCtx.fillStyle = '#3ddc97';
+        }
+        waveCtx.fill();
+        waveCtx.strokeStyle = 'rgba(255,255,255,0.5)';
+        waveCtx.lineWidth = 1;
+        waveCtx.stroke();
+
+        waveCtx.fillStyle = lastRPM >= STANDARD ? '#e05555' : '#3ddc97';
+        waveCtx.font = 'bold 11px -apple-system, sans-serif';
+        waveCtx.textAlign = 'right';
+        waveCtx.fillText(lastRPM.toFixed(3) + ' RPM', w - 6, lastY - 8);
+        waveCtx.textAlign = 'left';
+      }
+    }
+
+    connectWebSocket();
+
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const delta = clock.getDelta();
+
+      const angularSpeed = (currentRPM / 60) * Math.PI * 2;
+      platterGroup.rotation.y += angularSpeed * delta;
+
+      const now = Date.now();
+      if (isConnected && (now - lastDataTime > 3000)) {
+        updateStatus(false);
+        isConnected = false;
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+      drawWaveform();
+    }
+
+    animate();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      resizeWaveCanvas();
+    });
+  </script>
+</body>
+</html>
